@@ -1,0 +1,45 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "experimentalDecorators": true,
+    "useDefineForClassFields": false,
+    "module": "ESNext",
+    "types": ["vite/client"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "allowJs": true,
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  },
+  "exclude": [
+    "dist",
+    "archive",
+    "scripts",
+    "sourceBundleNode.ts",
+    "src/App.tsx",
+    "src/KosmogramApp.tsx",
+    "src/main.tsx",
+    "src/index.css",
+    "src/astronomy",
+    "src/components",
+    "src/core",
+    "src/modules",
+    "src/scene",
+    "src/types",
+    "src/utils",
+    "src/dane/katalogZacmien1986_2035.ts"
+  ]
+}

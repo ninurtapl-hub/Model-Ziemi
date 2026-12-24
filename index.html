@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="pl" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      (function () {
+        var OrigWebSocket = window.WebSocket;
+        if (!OrigWebSocket) return;
+        function createNoopSocket(url, proto) {
+          var target = new EventTarget();
+          target.readyState = 1;
+          target.OPEN = 1;
+          target.CONNECTING = 0;
+          target.CLOSING = 2;
+          target.CLOSED = 3;
+          target.protocol = typeof proto === 'string' ? proto : 'vite-hmr';
+          target.url = String(url || '');
+          target.binaryType = 'blob';
+          target.bufferedAmount = 0;
+          target.extensions = '';
+          target.onopen = null;
+          target.onmessage = null;
+          target.onerror = null;
+          target.onclose = null;
+          target.send = function () {};
+          target.close = function () {
+            target.readyState = 3;
+          };
+          return target;
+        }
+        function isViteSocket(url, protocols) {
+          var urlStr = String(url || '');
+          if (urlStr.indexOf(':undefined') !== -1 || urlStr.indexOf('vite') !== -1) return true;
+          if (protocols === 'vite-hmr' || protocols === 'vite-ping') return true;
+          if (
+            Array.isArray(protocols) &&
+            (protocols.indexOf('vite-hmr') !== -1 || protocols.indexOf('vite-ping') !== -1)
+          ) {
+            return true;
+          }
+          return false;
+        }
+        function PatchedWebSocket(url, protocols) {
+          if (isViteSocket(url, protocols)) {
+            return createNoopSocket(url, protocols);
+          }
+          try {
+            return protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
+          } catch (_err) {
+            return createNoopSocket(url, protocols);
+          }
+        }
+        PatchedWebSocket.prototype = OrigWebSocket.prototype;
+        PatchedWebSocket.CONNECTING = OrigWebSocket.CONNECTING;
+        PatchedWebSocket.OPEN = OrigWebSocket.OPEN;
+        PatchedWebSocket.CLOSING = OrigWebSocket.CLOSING;
+        PatchedWebSocket.CLOSED = OrigWebSocket.CLOSED;
+        window.WebSocket = PatchedWebSocket;
+        var searchStr = String((window.location && window.location.search) || '');
+        var isReadonlyMirror = /[?&]readonly=1(?:&|$)/.test(searchStr);
+        var isMirrorView = isReadonlyMirror || /[?&]mirror=1(?:&|$)/.test(searchStr);
+        window.__IS_READONLY_MIRROR__ = isReadonlyMirror;
+        window.__IS_MIRROR_VIEW__ = isMirrorView;
+        window.__CLIENT_ID__ =
+          (isReadonlyMirror ? 'mirror-' : 'client-') +
+          Math.random().toString(36).slice(2, 10) +
+          '-' +
+          Date.now().toString(36);
+
+        var pendingPatch = Object.create(null);
+        var hasPendingPatch = false;
+        var flushTimer = null;
+
+        function resolveApiPath(relPath) {
+          var p = (window.location && window.location.pathname) || '/';
+          return (p.charAt(p.length - 1) === '/' ? './' : '/') + relPath;
+        }
+
+        function flushPatchNow(useBeacon) {
+          if (isReadonlyMirror || !hasPendingPatch) return;
+          var patchToSend = pendingPatch;
+          pendingPatch = Object.create(null);
+          hasPendingPatch = false;
+          if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+          var payload = JSON.stringify({
+            clientId: window.__CLIENT_ID__,
+            patch: patchToSend,
+          });
+          var stateUrl = resolveApiPath('api/workspace-state');
+          if (useBeacon && navigator.sendBeacon) {
+            try {
+              var blob = new Blob([payload], { type: 'application/json' });
+              if (navigator.sendBeacon(stateUrl, blob)) return;
+            } catch (_bErr) {}
+          }
+          try {
+            fetch(stateUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+              keepalive: Boolean(useBeacon) && payload.length < 60000,
+            }).catch(function () {});
+          } catch (_fErr) {}
+        }
+
+        var RETIRED_STORAGE_KEYS = {
+          kosmogram_causal_logic_rules_v12: true,
+          kosmogram_causal_deleted_rule_ids_v12: true,
+          kosmogram_causal_logic_rules_v13: true,
+          kosmogram_causal_deleted_rule_ids_v13: true,
+          kosmogram_causal_logic_rules_v14: true,
+          kosmogram_causal_deleted_rule_ids_v14: true,
+          flat_toroidal_four_toruses_v1: true,
+          kosmogram_phi_2d_circle_editor_v1: true,
+          kosmogram_phi_2d_circle_editor_v2: true,
+          kosmogram_phi_2d_circle_editor_v3: true,
+          kosmogram_phi_2d_circle_editor_v4: true,
+          kosmogram_phi_2d_circle_editor_v5: true,
+          kosmogram_phi_2d_circle_editor_v6: true,
+          kosmogram_phi_2d_circle_editor_v7: true,
+          kosmogram_phi_2d_circle_editor_v8: true,
+        };
+
+        function queueStorageWrite(key, valOrNull) {
+          if (isReadonlyMirror || window.__SUPPRESS_STORAGE_SYNC__) return;
+          if (!key || key === '__test__' || RETIRED_STORAGE_KEYS[key]) return;
+          pendingPatch[key] = valOrNull;
+          hasPendingPatch = true;
+          if (!flushTimer) {
+            flushTimer = setTimeout(function () {
+              flushTimer = null;
+              flushPatchNow(false);
+            }, 160);
+          }
+        }
+
+        var rawSet = null;
+        var rawRemove = null;
+        var rawClear = null;
+        var rawGet = null;
+        var rawKeys = null;
+
+        try {
+          var _ls = window.localStorage;
+          _ls.getItem('__test__');
+          var origSet = Storage.prototype.setItem;
+          var origRemove = Storage.prototype.removeItem;
+          var origClear = Storage.prototype.clear;
+          var origGet = Storage.prototype.getItem;
+          var origKey = Storage.prototype.key;
+
+          rawSet = function (k, v) {
+            origSet.call(_ls, k, v);
+          };
+          rawRemove = function (k) {
+            origRemove.call(_ls, k);
+          };
+          rawClear = function () {
+            origClear.call(_ls);
+          };
+          rawGet = function (k) {
+            return origGet.call(_ls, k);
+          };
+          rawKeys = function () {
+            var arr = [];
+            for (var i = 0; i < _ls.length; i++) {
+              var k = origKey.call(_ls, i);
+              if (k) arr.push(k);
+            }
+            return arr;
+          };
+
+          Storage.prototype.setItem = function (k, v) {
+            var str = String(v);
+            origSet.call(this, k, str);
+            if (this === _ls) queueStorageWrite(String(k), str);
+          };
+          Storage.prototype.removeItem = function (k) {
+            origRemove.call(this, k);
+            if (this === _ls) queueStorageWrite(String(k), null);
+          };
+          Storage.prototype.clear = function () {
+            if (this === _ls) {
+              var keys = rawKeys();
+              origClear.call(this);
+              for (var i = 0; i < keys.length; i++) {
+                queueStorageWrite(keys[i], null);
+              }
+            } else {
+              origClear.call(this);
+            }
+          };
+        } catch (_storageErr) {
+          var _mem = Object.create(null);
+          rawSet = function (k, v) {
+            _mem[k] = String(v);
+          };
+          rawRemove = function (k) {
+            delete _mem[k];
+          };
+          rawClear = function () {
+            _mem = Object.create(null);
+          };
+          rawGet = function (k) {
+            return Object.prototype.hasOwnProperty.call(_mem, k) ? _mem[k] : null;
+          };
+          rawKeys = function () {
+            return Object.keys(_mem);
+          };
+          var _shim = {
+            getItem: function (k) {
+              return rawGet(k);
+            },
+            setItem: function (k, v) {
+              var str = String(v);
+              rawSet(k, str);
+              queueStorageWrite(String(k), str);
+            },
+            removeItem: function (k) {
+              rawRemove(k);
+              queueStorageWrite(String(k), null);
+            },
+            clear: function () {
+              var keys = rawKeys();
+              rawClear();
+              for (var i = 0; i < keys.length; i++) {
+                queueStorageWrite(keys[i], null);
+              }
+            },
+            key: function (i) {
+              return rawKeys()[i] || null;
+            },
+            get length() {
+              return rawKeys().length;
+            },
+          };
+          try {
+            Object.defineProperty(window, 'localStorage', { value: _shim, configurable: true });
+          } catch (_defErr) {}
+        }
+
+        if (rawRemove) {
+          var retiredList = Object.keys(RETIRED_STORAGE_KEYS);
+          for (var ri = 0; ri < retiredList.length; ri++) {
+            try {
+              rawRemove(retiredList[ri]);
+            } catch (_remErr) {}
+          }
+        }
+
+        var serverSnap = window.__WORKSPACE_STORAGE__;
+        if (serverSnap && typeof serverSnap === 'object') {
+          var snapKeys = Object.keys(serverSnap);
+          for (var si = 0; si < snapKeys.length; si++) {
+            var sk = snapKeys[si];
+            if (!RETIRED_STORAGE_KEYS[sk] && typeof serverSnap[sk] === 'string') {
+              try {
+                rawSet(sk, serverSnap[sk]);
+              } catch (_hErr) {}
+            }
+          }
+          if (!isReadonlyMirror && rawKeys) {
+            var localKeys = rawKeys();
+            for (var li = 0; li < localKeys.length; li++) {
+              var lk = localKeys[li];
+              if (
+                !RETIRED_STORAGE_KEYS[lk] &&
+                (lk.indexOf('kosmogram_') === 0 || lk.indexOf('celestial_') === 0) &&
+                !Object.prototype.hasOwnProperty.call(serverSnap, lk)
+              ) {
+                var lv = rawGet(lk);
+                if (typeof lv === 'string') queueStorageWrite(lk, lv);
+              }
+            }
+          }
+        }
+
+        var activeEventSource = null;
+        function closeEventStream() {
+          if (activeEventSource) {
+            try {
+              activeEventSource.close();
+            } catch (_cErr) {}
+            activeEventSource = null;
+          }
+        }
+
+        window.addEventListener('pagehide', function () {
+          flushPatchNow(true);
+          closeEventStream();
+        });
+        window.addEventListener('beforeunload', function () {
+          flushPatchNow(true);
+          closeEventStream();
+        });
+
+        if (window.EventSource) {
+          try {
+            var es = new EventSource(resolveApiPath('api/workspace-stream'));
+            activeEventSource = es;
+            es.onmessage = function (ev) {
+              try {
+                var data = JSON.parse(ev.data);
+                if (!data) return;
+                if (data.reloadBuild) {
+                  flushPatchNow(true);
+                  window.location.reload();
+                  return;
+                }
+                if (data.clientId === window.__CLIENT_ID__) return;
+                window.__SUPPRESS_STORAGE_SYNC__ = true;
+                try {
+                  if (data.clear && rawClear) rawClear();
+                  if (data.patch && typeof data.patch === 'object') {
+                    var pKeys = Object.keys(data.patch);
+                    for (var pi = 0; pi < pKeys.length; pi++) {
+                      var pk = pKeys[pi];
+                      var pv = data.patch[pk];
+                      if (pv === null) {
+                        if (rawRemove) rawRemove(pk);
+                      } else if (typeof pv === 'string') {
+                        if (rawSet) rawSet(pk, pv);
+                      }
+                    }
+                  }
+                } finally {
+                  window.__SUPPRESS_STORAGE_SYNC__ = false;
+                }
+                window.dispatchEvent(
+                  new CustomEvent('workspace-remote-patch', { detail: data })
+                );
+              } catch (_esParseErr) {}
+            };
+          } catch (_esErr) {}
+        }
+      })();
+    </script>
+    <title>Model Ziemi</title>
+    <meta name="description" content="Interaktywny model Ziemi, kosmogramu 2D i 3D, geometrii wklęsłego dysku, symulatora toroidalnego oraz zaćmień Słońca i Księżyca." />
+    <meta property="og:title" content="Model Ziemi" />
+    <meta property="og:description" content="Interaktywny model Ziemi, kosmogramu 2D i 3D, geometrii wklęsłego dysku, symulatora toroidalnego oraz zaćmień Słońca i Księżyca." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body style="background-color:#07090E;color:#F1F5F9;" class="bg-[#07090E] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-200 overflow-hidden">
+    <div id="root">
+      <div id="app-boot-splash" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#07090E;color:#CBD5E1;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;">
+        <div style="width:28px;height:28px;border:3px solid rgba(56,189,248,0.25);border-top-color:#38bdf8;border-radius:50%;animation:appBootSpin 0.8s linear infinite;"></div>
+        <div style="font-size:14px;font-weight:600;color:#E2E8F0;">Ładowanie Modelu Ziemi…</div>
+        <div id="app-boot-error" style="display:none;max-width:560px;margin-top:8px;padding:12px 14px;border-radius:10px;border:1px solid rgba(251,191,36,0.45);background:rgba(15,23,42,0.95);color:#FDE68A;font-size:12px;line-height:1.5;word-break:break-word;"></div>
+      </div>
+      <style>@keyframes appBootSpin{to{transform:rotate(360deg)}}</style>
+    </div>
+    <script>
+      (function () {
+        var errs = [];
+        function showBootError(msg) {
+          var el = document.getElementById('app-boot-error');
+          if (!el) return;
+          var txt = String(msg || 'Nieznany błąd ładowania');
+          if (errs.indexOf(txt) === -1) errs.push(txt);
+          el.style.display = 'block';
+          el.textContent = 'Błąd uruchamiania: ' + errs.slice(0, 3).join(' | ');
+        }
+        window.addEventListener('error', function (ev) {
+          var m = String((ev && (ev.message || (ev.error && ev.error.message))) || '');
+          if (m && m.indexOf('@vite/client') === -1 && m.indexOf('vite-hmr') === -1 && m.indexOf('WebSocket') === -1) {
+            showBootError(m);
+          }
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          var r = ev && ev.reason;
+          var m = String((r && (r.message || r)) || '');
+          if (m && m.indexOf('@vite/client') === -1 && m.indexOf('vite-hmr') === -1 && m.indexOf('WebSocket') === -1) {
+            showBootError(m);
+          }
+        });
+      })();
+    </script>
+    <script type="module" src="/src/glowny.tsx"></script>
+  </body>
+</html>
+
